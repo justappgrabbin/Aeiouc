@@ -6,38 +6,44 @@ import org.mozilla.javascript.Scriptable
 import kotlin.math.pow
 
 /**
- * Genuine source analyzer and local JavaScript / Formula execution runtime.
+ * Genuine source analyzer and local JavaScript / Python-subset / Formula execution runtime.
  * Uses Mozilla Rhino (optimizationLevel = -1 for Android ART & JVM compatibility)
- * to execute actual JavaScript functions without any LLM or mocked return values.
+ * to execute actual functions without any LLM or mocked return values.
  */
 object SourceIngestionAndJsRuntime {
 
     private val jsFuncRegex = Regex(
-        """(?:export\s+)?(?:async\s+)?function\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(([^)]*)\)"""
+        """(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(([^)]*)\)"""
     )
     private val jsArrowRegex = Regex(
         """(?:export\s+)?(?:const|let|var)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=\s*(?:async\s+)?\(([^)]*)\)\s*=>"""
     )
     private val pyFuncRegex = Regex("""def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(([^)]*)\)""")
     private val importRegex = Regex(
-        """(?:import\s+.*?\s+from\s+['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)|^import\s+([a-zA-Z0-9_.]+)|^from\s+([a-zA-Z0-9_.]+)\s+import)""",
+        """(?:import\s+[\s\S]*?\s+from\s+['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)|^import\s+([a-zA-Z0-9_.]+)|^from\s+([a-zA-Z0-9_.]+)\s+import)""",
         RegexOption.MULTILINE
     )
     private val formulaRegex = Regex("""([a-zA-Z_][a-zA-Z0-9_]*\s*=\s*[^;\n]+)""")
+    private val mathVarRegex = Regex("""\b([a-zA-Z_][a-zA-Z0-9_]*)\b""")
 
     fun analyzeSource(
         sourceName: String,
         sourceCode: String,
-        intentHint: String = ""
+        intentHint: String = "",
+        languageHint: String? = null
     ): AnalyzedArtifact {
         val ext = sourceName.substringAfterLast('.', "").lowercase()
-        val lang = when (ext) {
-            "js", "mjs", "cjs" -> "JavaScript"
-            "py" -> "Python"
-            "html", "htm" -> "HTML/JS"
-            "md", "txt" -> "Markdown/Spec"
-            "json" -> "JSON"
-            else -> if ("function " in sourceCode || "=>" in sourceCode) "JavaScript" else "Specification"
+        val lang = when {
+            ext in setOf("js", "mjs", "cjs") -> "JavaScript"
+            ext == "py" -> "Python"
+            ext in setOf("html", "htm") -> "HTML/JS"
+            ext in setOf("md", "txt") -> "Markdown/Spec"
+            ext == "json" -> "JSON"
+            !languageHint.isNullOrBlank() -> languageHint
+            "<script" in sourceCode.lowercase() -> "HTML/JS"
+            pyFuncRegex.containsMatchIn(sourceCode) -> "Python"
+            "function " in sourceCode || "=>" in sourceCode -> "JavaScript"
+            else -> "Specification"
         }
 
         val effectiveScript = if (lang == "HTML/JS") extractScriptTags(sourceCode) else sourceCode
@@ -45,9 +51,10 @@ object SourceIngestionAndJsRuntime {
         val functions = mutableListOf<ExecutableFunctionSpec>()
         if (lang == "Python") {
             pyFuncRegex.findAll(sourceCode).forEach { m ->
-                val params = m.groupValues[2].split(",").map { it.trim().substringBefore(":").substringBefore("=") }
-                    .filter { it.isNotEmpty() && it != "self" }
-                functions.add(ExecutableFunctionSpec(m.groupValues[1], params, "Computed Value", "Python"))
+                val params = m.groupValues[2].split(",")
+                    .map { it.trim().substringBefore(":").substringBefore("=").trim() }
+                    .filter { it.isNotEmpty() && it != "self" && it != "cls" }
+                functions.add(ExecutableFunctionSpec(m.groupValues[1], params, "Python Return", "Python"))
             }
         } else {
             jsFuncRegex.findAll(effectiveScript).forEach { m ->
@@ -70,7 +77,7 @@ object SourceIngestionAndJsRuntime {
         val formulas = formulaRegex.findAll(sourceCode)
             .map { it.groupValues[1].trim() }
             .filter { line ->
-                line.length in 5..90 &&
+                line.length in 5..120 &&
                     (line.contains("+") || line.contains("-") || line.contains("*") ||
                         line.contains("^") || line.contains("xnor", true) || line.contains("hamming", true))
             }
@@ -141,11 +148,12 @@ object SourceIngestionAndJsRuntime {
 
         val cx = Context.enter()
         return try {
-            cx.optimizationLevel = -1 // Interpreted mode required on Android ART
+            cx.isInterpretedMode = true // Interpreted mode required on Android ART
             cx.languageVersion = Context.VERSION_ES6
+            cx.wrapFactory.isJavaPrimitiveWrap = false
             val scope: Scriptable = cx.initSafeStandardObjects()
 
-            // Attach real console.log capture
+            // Attach real console.log / console.warn / console.error capture
             val consoleObj = cx.newObject(scope)
             val logFn = object : org.mozilla.javascript.BaseFunction() {
                 override fun call(
@@ -160,6 +168,8 @@ object SourceIngestionAndJsRuntime {
                 }
             }
             consoleObj.put("log", consoleObj, logFn)
+            consoleObj.put("warn", consoleObj, logFn)
+            consoleObj.put("error", consoleObj, logFn)
             scope.put("console", scope, consoleObj)
 
             val evalResult = cx.evaluateString(scope, normalized, "axios_runtime.js", 1, null)
@@ -183,9 +193,15 @@ object SourceIngestionAndJsRuntime {
                 formatJsValue(cx, scope, evalResult)
             }
 
+            val finalOutput = if (resultStr == "undefined" && logs.isNotEmpty()) {
+                logs.joinToString("\n")
+            } else {
+                resultStr
+            }
+
             ExecutionResult(
                 success = true,
-                output = resultStr,
+                output = finalOutput,
                 logs = logs,
                 durationMs = System.currentTimeMillis() - start
             )
@@ -200,6 +216,119 @@ object SourceIngestionAndJsRuntime {
         } finally {
             Context.exit()
         }
+    }
+
+    /**
+     * Transpiles and executes pure computational Python functions (arithmetic, bitwise, loops, dicts)
+     * inside the deterministic Rhino runtime so .py constituents genuinely execute on device.
+     */
+    fun executePythonSubset(
+        sourceCode: String,
+        functionName: String?,
+        args: List<Any?>
+    ): ExecutionResult {
+        val jsTranslated = transpilePythonSubsetToJs(sourceCode)
+        return executeJavaScript(jsTranslated, functionName, args)
+    }
+
+    private fun transpilePythonSubsetToJs(py: String): String {
+        val out = StringBuilder()
+        out.appendLine("function len(x) { return x && x.length !== undefined ? x.length : Object.keys(x || {}).length; }")
+        out.appendLine("function int(x) { return parseInt(x, 10) || 0; }")
+        out.appendLine("function float(x) { return Number(x) || 0; }")
+        out.appendLine("function str(x) { return String(x); }")
+        out.appendLine("function abs(x) { return Math.abs(x); }")
+        out.appendLine("function min() { return Math.min.apply(null, arguments); }")
+        out.appendLine("function max() { return Math.max.apply(null, arguments); }")
+        out.appendLine("function print() { console.log.apply(console, arguments); }")
+
+        val indentStack = ArrayDeque<Int>()
+        indentStack.addLast(0)
+
+        for (rawLine in py.lines()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            if (trimmed.startsWith("import ") || trimmed.startsWith("from ")) continue
+
+            val indent = rawLine.takeWhile { it == ' ' }.length
+            while (indentStack.size > 1 && indent < indentStack.last()) {
+                indentStack.removeLast()
+                out.appendLine("}")
+            }
+
+            var stmt = trimmed
+                .replace(Regex("""\band\b"""), "&&")
+                .replace(Regex("""\bor\b"""), "||")
+                .replace(Regex("""\bnot\b"""), "!")
+                .replace(Regex("""\bTrue\b"""), "true")
+                .replace(Regex("""\bFalse\b"""), "false")
+                .replace(Regex("""\bNone\b"""), "null")
+                .replace("//", "/")
+
+            when {
+                stmt.startsWith("def ") && stmt.endsWith(":") -> {
+                    val header = stmt.removePrefix("def ").removeSuffix(":").trim()
+                    val fnName = header.substringBefore("(").trim()
+                    val params = header.substringAfter("(").substringBeforeLast(")")
+                        .split(",")
+                        .map { it.trim().substringBefore(":").trim() }
+                        .filter { it.isNotEmpty() && it != "self" && it != "cls" }
+                        .joinToString(", ")
+                    out.appendLine("function $fnName($params) {")
+                    indentStack.addLast(indent + 1)
+                }
+                stmt.startsWith("if ") && stmt.endsWith(":") -> {
+                    val cond = stmt.removePrefix("if ").removeSuffix(":").trim()
+                    out.appendLine("if ($cond) {")
+                    indentStack.addLast(indent + 1)
+                }
+                stmt.startsWith("elif ") && stmt.endsWith(":") -> {
+                    val cond = stmt.removePrefix("elif ").removeSuffix(":").trim()
+                    out.appendLine("else if ($cond) {")
+                    indentStack.addLast(indent + 1)
+                }
+                stmt == "else:" -> {
+                    out.appendLine("else {")
+                    indentStack.addLast(indent + 1)
+                }
+                stmt.startsWith("while ") && stmt.endsWith(":") -> {
+                    val cond = stmt.removePrefix("while ").removeSuffix(":").trim()
+                    out.appendLine("while ($cond) {")
+                    indentStack.addLast(indent + 1)
+                }
+                stmt.startsWith("for ") && " in range(" in stmt && stmt.endsWith(":") -> {
+                    val varName = stmt.removePrefix("for ").substringBefore(" in range(").trim()
+                    val rangeArg = stmt.substringAfter("in range(").substringBeforeLast(")").trim()
+                    val parts = rangeArg.split(",").map { it.trim() }
+                    val startExpr = if (parts.size >= 2) parts[0] else "0"
+                    val endExpr = if (parts.size >= 2) parts[1] else parts[0]
+                    out.appendLine("for (var $varName = $startExpr; $varName < $endExpr; $varName++) {")
+                    indentStack.addLast(indent + 1)
+                }
+                else -> {
+                    if (Regex("""^[a-zA-Z_][a-zA-Z0-9_]*\s*=\s*[^=]""").containsMatchIn(stmt) &&
+                        !stmt.startsWith("return ")
+                    ) {
+                        stmt = "var $stmt"
+                    }
+                    out.appendLine("$stmt;")
+                }
+            }
+        }
+        while (indentStack.size > 1) {
+            indentStack.removeLast()
+            out.appendLine("}")
+        }
+        return out.toString()
+    }
+
+    fun extractFormulaVariables(formula: String): List<String> {
+        val rhs = if ("=" in formula) formula.substringAfter("=") else formula
+        return mathVarRegex.findAll(rhs)
+            .map { it.groupValues[1] }
+            .filter { it !in setOf("xnor", "hamming", "sin", "cos", "abs", "min", "max") }
+            .distinct()
+            .toList()
     }
 
     private fun formatJsValue(cx: Context, scope: Scriptable, value: Any?): String {
@@ -219,7 +348,10 @@ object SourceIngestionAndJsRuntime {
 
     private fun normalizeEsModuleToRhino(code: String): String {
         return code
-            .replace(Regex("""^\s*import\s+.*?;?\s*$""", RegexOption.MULTILINE), "// stripped import")
+            .replace(Regex("""^\s*import\s+[\s\S]*?\s+from\s+['"][^'"]+['"];?\s*$""", RegexOption.MULTILINE), "// stripped import")
+            .replace(Regex("""^\s*import\s+['"][^'"]+['"];?\s*$""", RegexOption.MULTILINE), "// stripped import")
+            .replace(Regex("""^\s*export\s*\{[\s\S]*?\};?\s*$""", RegexOption.MULTILINE), "// stripped export block")
+            .replace(Regex("""\bexport\s+default\s+(?=function\b)"""), "")
             .replace(Regex("""\bexport\s+default\s+"""), "var __defaultExport = ")
             .replace(Regex("""\bexport\s+(?=(async\s+)?function\b|const\b|let\b|var\b|class\b)"""), "")
             .replace(Regex("""\bconst\s+"""), "var ")

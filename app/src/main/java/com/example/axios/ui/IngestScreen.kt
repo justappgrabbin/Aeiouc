@@ -45,15 +45,19 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.axios.engine.Constituent
+import com.example.axios.engine.ExecutionResult
+import com.example.ui.theme.EmeraldResonance
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun IngestScreen(
     lastIngested: Constituent?,
+    lastExecution: ExecutionResult?,
     isBusy: Boolean,
     onImportUri: (android.net.Uri) -> Unit,
     onFetchUrl: (String) -> Unit,
     onIngestSource: (sourceName: String, sourceCode: String, intentHint: String) -> Unit,
+    onExecuteConstituent: (Constituent) -> Unit,
     onSynthesizeMissing: (String) -> Unit,
     onOpenInReality: (String) -> Unit
 ) {
@@ -273,6 +277,9 @@ fun IngestScreen(
             item {
                 PipelineInspectionCard(
                     constituent = lastIngested,
+                    lastExecution = lastExecution,
+                    isBusy = isBusy,
+                    onExecuteConstituent = { onExecuteConstituent(lastIngested) },
                     onSynthesizeMissing = onSynthesizeMissing,
                     onOpenInReality = { onOpenInReality(lastIngested.id) }
                 )
@@ -284,6 +291,9 @@ fun IngestScreen(
 @Composable
 private fun PipelineInspectionCard(
     constituent: Constituent,
+    lastExecution: ExecutionResult?,
+    isBusy: Boolean,
+    onExecuteConstituent: () -> Unit,
     onSynthesizeMissing: (String) -> Unit,
     onOpenInReality: () -> Unit
 ) {
@@ -347,11 +357,47 @@ private fun PipelineInspectionCard(
                 }
             }
 
-            Button(
-                onClick = onOpenInReality,
-                modifier = Modifier.fillMaxWidth()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("Open Twin & Execute in Reality")
+                Button(
+                    onClick = onExecuteConstituent,
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("ingest_execute_now_button")
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Execute Now")
+                }
+                OutlinedButton(
+                    onClick = onOpenInReality,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Open in Reality")
+                }
+            }
+
+            if (lastExecution != null) {
+                Surface(
+                    color = if (lastExecution.success) EmeraldResonance.copy(alpha = 0.14f) else MaterialTheme.colorScheme.errorContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text(
+                            text = if (lastExecution.success) "Executed (${lastExecution.durationMs}ms)" else "Execution Error",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (lastExecution.success) EmeraldResonance else MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            text = lastExecution.output.ifBlank { lastExecution.errorMessage ?: "" },
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
             }
         }
     }

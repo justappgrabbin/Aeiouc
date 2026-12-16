@@ -145,29 +145,44 @@ class AxiosRepository(
         functionName: String?,
         args: List<Any?>
     ): ExecutionResult = withContext(Dispatchers.Default) {
-        val result = if (constituent.language == "JavaScript" || constituent.language == "HTML/JS") {
-            SourceIngestionAndJsRuntime.executeJavaScript(constituent.sourceCode, functionName, args)
-        } else if (constituent.analysis.detectedFormulas.isNotEmpty()) {
-            val formula = constituent.analysis.detectedFormulas.first()
-            val xVal = args.firstOrNull()?.toString()?.toDoubleOrNull() ?: 1.0
-            val yVal = args.getOrNull(1)?.toString()?.toDoubleOrNull() ?: 1.0
-            val evaluated = SourceIngestionAndJsRuntime.evaluateFormula(
-                formula,
-                mapOf("x" to xVal, "y" to yVal, "a" to xVal, "b" to yVal)
-            )
-            ExecutionResult(
-                success = true,
-                output = "$formula => $evaluated",
-                logs = listOf("Evaluated formula via deterministic math parser"),
-                durationMs = 1L
-            )
-        } else {
-            ExecutionResult(
-                success = true,
-                output = "Examined ${constituent.address.canonicalCode}: ${constituent.examination.form}",
-                logs = listOf("Declarative constituent inspection"),
-                durationMs = 1L
-            )
+        val result = when {
+            constituent.language == "JavaScript" || constituent.language == "HTML/JS" -> {
+                SourceIngestionAndJsRuntime.executeJavaScript(constituent.sourceCode, functionName, args)
+            }
+            constituent.language == "Python" && constituent.analysis.functions.isNotEmpty() -> {
+                SourceIngestionAndJsRuntime.executePythonSubset(constituent.sourceCode, functionName, args)
+            }
+            constituent.analysis.detectedFormulas.isNotEmpty() -> {
+                val formula = constituent.analysis.detectedFormulas.first()
+                val varNames = SourceIngestionAndJsRuntime.extractFormulaVariables(formula)
+                val varMap = mutableMapOf<String, Double>()
+                varNames.forEachIndexed { idx, vName ->
+                    varMap[vName] = args.getOrNull(idx)?.toString()?.toDoubleOrNull() ?: 1.0
+                }
+                if (varMap.isEmpty()) {
+                    varMap["x"] = args.firstOrNull()?.toString()?.toDoubleOrNull() ?: 1.0
+                    varMap["y"] = args.getOrNull(1)?.toString()?.toDoubleOrNull() ?: 1.0
+                }
+                val evaluated = SourceIngestionAndJsRuntime.evaluateFormula(formula, varMap)
+                val bindings = varMap.entries.joinToString(", ") { "${it.key}=${it.value}" }
+                ExecutionResult(
+                    success = true,
+                    output = "$formula [$bindings] => $evaluated",
+                    logs = listOf("Evaluated formula via deterministic math parser"),
+                    durationMs = 1L
+                )
+            }
+            constituent.analysis.functions.isNotEmpty() -> {
+                SourceIngestionAndJsRuntime.executeJavaScript(constituent.sourceCode, functionName, args)
+            }
+            else -> {
+                ExecutionResult(
+                    success = true,
+                    output = "Examined ${constituent.address.canonicalCode}: ${constituent.examination.form}",
+                    logs = listOf("Declarative constituent inspection"),
+                    durationMs = 1L
+                )
+            }
         }
 
         if (result.success) {
@@ -282,7 +297,8 @@ class AxiosRepository(
         val analysis = SourceIngestionAndJsRuntime.analyzeSource(
             sourceName = name,
             sourceCode = sourceCode,
-            intentHint = intentSummary
+            intentHint = intentSummary,
+            languageHint = language
         )
         val address = OntologyAndAddressing.buildAddress(gate, line, color, tone, base)
         val exam = OntologyAndAddressing.examineAddress(address, analysis)

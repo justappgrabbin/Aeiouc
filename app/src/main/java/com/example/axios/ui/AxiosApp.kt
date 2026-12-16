@@ -195,11 +195,17 @@ fun AxiosApp(viewModel: AxiosViewModel = viewModel()) {
                     composable(AxiosRoutes.INGEST) {
                         IngestScreen(
                             lastIngested = lastIngested,
+                            lastExecution = lastExecution,
                             isBusy = isBusy,
                             onImportUri = { uri -> viewModel.importFile(uri) },
                             onFetchUrl = { url -> viewModel.fetchUrl(url) },
                             onIngestSource = { name, code, hint ->
                                 viewModel.ingestPastedSource(name, code, hint)
+                            },
+                            onExecuteConstituent = { c ->
+                                val fn = c.analysis.functions.firstOrNull()
+                                val defaults = List(fn?.params?.size ?: 2) { idx -> (idx + 5).toString() }
+                                viewModel.executeConstituentFunction(c, fn?.name, defaults)
                             },
                             onSynthesizeMissing = { cap -> viewModel.synthesizeMissingCapability(cap) },
                             onOpenInReality = { id ->
@@ -212,6 +218,7 @@ fun AxiosApp(viewModel: AxiosViewModel = viewModel()) {
                         RealityScreen(
                             constituents = constituents,
                             selectedId = selectedId,
+                            isBusy = isBusy,
                             lastExecution = lastExecution,
                             lastAnalogy = lastAnalogy,
                             onSelectConstituent = { id -> viewModel.selectConstituent(id) },

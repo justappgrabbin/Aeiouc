@@ -16,12 +16,14 @@ import com.example.axios.engine.FantasyEvaluation
 import com.example.axios.engine.FormulaFantasyAndTwinEngine
 import com.example.axios.engine.PeriodDigitalTwin
 import com.example.axios.engine.RepositoryAuditItem
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class AxiosViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -90,8 +92,10 @@ class AxiosViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectConstituent(id: String?) {
-        _selectedConstituentId.value = id
-        _lastExecution.value = null
+        if (_selectedConstituentId.value != id) {
+            _selectedConstituentId.value = id
+            _lastExecution.value = null
+        }
     }
 
     fun ingestPastedSource(sourceName: String, sourceCode: String, intentHint: String) {
@@ -238,7 +242,10 @@ class AxiosViewModel(application: Application) : AndroidViewModel(application) {
     fun runAllAcceptanceTests() {
         viewModelScope.launch {
             _isBusy.value = true
-            val results = FormulaFantasyAndTwinEngine.runAcceptanceSuite(constituents.value)
+            val snapshot = constituents.value
+            val results = withContext(Dispatchers.Default) {
+                FormulaFantasyAndTwinEngine.runAcceptanceSuite(snapshot)
+            }
             _acceptanceTests.value = results
             val passedCount = results.count { it.passed }
             _statusBanner.value = "Acceptance Suite: $passedCount / ${results.size} passed (LLM-Free)"

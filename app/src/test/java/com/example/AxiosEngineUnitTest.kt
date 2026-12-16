@@ -23,6 +23,64 @@ class AxiosEngineUnitTest {
     }
 
     @Test
+    fun allSeededConstituentsExecuteWithUiDoubleArguments() {
+        val seed = FormulaFantasyAndTwinEngine.buildInitialEcosystemConstituents()
+        assertTrue(seed.isNotEmpty())
+        seed.forEach { constituent ->
+            val fn = constituent.analysis.functions.firstOrNull()
+            val args: List<Any?> = List(fn?.params?.size ?: 2) { idx -> (idx + 5).toDouble() }
+            val result = SourceIngestionAndJsRuntime.executeJavaScript(
+                sourceCode = constituent.sourceCode,
+                functionName = fn?.name,
+                args = args
+            )
+            assertTrue(
+                "Seed constituent '${constituent.name}' failed to execute: ${result.errorMessage}",
+                result.success && result.output.isNotBlank() && result.output != "undefined"
+            )
+        }
+    }
+
+    @Test
+    fun pythonSubsetAndMultilineEsmAndConsoleLogsExecuteCleanly() {
+        val pyCode = """
+            def ato_step(a, b):
+                delta = (a ^ b) & 63
+                return delta + a
+        """.trimIndent()
+        val pyAnalysis = SourceIngestionAndJsRuntime.analyzeSource(
+            sourceName = "ato_step",
+            sourceCode = pyCode,
+            languageHint = "Python"
+        )
+        assertEquals("Python", pyAnalysis.detectedLanguage)
+        assertEquals(1, pyAnalysis.functions.size)
+
+        val pyRes = SourceIngestionAndJsRuntime.executePythonSubset(
+            sourceCode = pyCode,
+            functionName = "ato_step",
+            args = listOf(10.0, 7.0)
+        )
+        assertTrue("Python execution failed: ${pyRes.errorMessage}", pyRes.success)
+        assertEquals("23", pyRes.output)
+
+        val esmCode = """
+            import {
+                xnor
+            } from './boolean-ato.mjs';
+            export function logAndReturn(v) {
+                console.log("step", v);
+                return { value: v * 2 };
+            }
+            export { logAndReturn };
+        """.trimIndent()
+        val jsRes = SourceIngestionAndJsRuntime.executeJavaScript(esmCode, "logAndReturn", listOf(21.0))
+        assertTrue("ESM execution failed: ${jsRes.errorMessage}", jsRes.success)
+        assertTrue(jsRes.output.contains("42"))
+        assertEquals(listOf("step 21"), jsRes.logs)
+    }
+
+    @Test
     fun kleinFourGroupFormsExactClosedSymmetryAndTzolskinIsBijective() {
         for (bits in 0..63) {
             val r = OntologyAndAddressing.applyKlein(bits, KleinTransform.REVERSE)
@@ -33,15 +91,12 @@ class AxiosEngineUnitTest {
             assertEquals(rc, OntologyAndAddressing.applyKlein(r, KleinTransform.CONJUGATE))
         }
 
-        val seenKins = mutableSetOf<Int>()
         val addr = OntologyAndAddressing.buildAddress(4, 4, 1, 1, 1)
         val tz = TzolskinEngine.transformAndExtractResidue(addr, 5)
         assertTrue(tz.kin in 1..260)
         assertTrue(tz.tone in 1..13)
         assertTrue(tz.seal in 1..20)
         assertTrue(tz.conservedRatio in 0.0..1.0)
-        seenKins.add(tz.kin)
-        assertEquals(1, seenKins.size)
     }
 
     @Test
@@ -54,7 +109,7 @@ class AxiosEngineUnitTest {
         val result = SourceIngestionAndJsRuntime.executeJavaScript(
             sourceCode = analogy.executableJsSource,
             functionName = fnName,
-            args = listOf(14, 9)
+            args = listOf(14.0, 9.0)
         )
         assertTrue("Rhino execution failed: ${result.errorMessage}", result.success)
         assertTrue(result.output.contains("projectedResult"))
