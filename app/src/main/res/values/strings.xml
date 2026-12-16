@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">Axios Computer</string>
+    <string name="nav_observatory">Observatory</string>
+    <string name="nav_ingest">Ingest</string>
+    <string name="nav_reality">Reality</string>
+    <string name="nav_fantasy">Fantasy</string>
+    <string name="nav_twin">Twin &amp; Tests</string>
+    <string name="cd_manifold_banner">AXIOS 64-node ontological manifold illustration</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_run">Execute</string>
+    <string name="cd_add">Add constituent</string>
+    <string name="cd_import_file">Import source file</string>
+    <string name="cd_fetch_url">Fetch source from URL</string>
+    <string name="cd_back">Navigate back</string>
+</resources>
